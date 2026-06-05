@@ -1,0 +1,6 @@
+# 위젯이 만드는 개인 설정 (창 위치 등) — 사람마다 다르므로 제외
+widget_state.json
+
+# Python 캐시
+__pycache__/
+*.pyc
