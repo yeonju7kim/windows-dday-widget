@@ -3,6 +3,7 @@
 바탕화면 디데이(D-Day) 위젯
 - config.txt 의 날짜를 읽어 남은 일수와 시·분·초를 표시합니다.
 - 마우스로 드래그하여 위치 이동(자동 저장), 오른쪽 클릭으로 메뉴를 엽니다.
+- 오른쪽 클릭 → 모양 설정 에서 투명도/크기를 슬라이더로 조절합니다.
 """
 
 import os
@@ -25,6 +26,11 @@ SUB_COLOR = "#7b8194"     # 보조 글자색 (마감일/카운트다운)
 ACCENT_COLOR = "#ff6b6b"  # 마감 임박/지남 강조색
 KOR_FONT = "Malgun Gothic"  # 한글 지원 폰트 (윈도우 기본)
 WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
+
+# 글자 기본 크기 (크기 슬라이더가 이 값에 배율을 곱합니다)
+BASE_NAME_SIZE = 11
+BASE_DDAY_SIZE = 30
+BASE_SUB_SIZE = 9
 
 
 def load_entries():
@@ -76,10 +82,15 @@ class DDayWidget:
         self.state = load_state()
         self.entries = load_entries()
 
+        # 저장된 모양 값 (없으면 기본값)
+        self.alpha = float(self.state.get("alpha", 0.92))   # 투명도 0.3~1.0
+        self.scale = float(self.state.get("scale", 1.0))    # 크기 배율 0.6~2.0
+        self.settings_win = None
+
         self.root = tk.Tk()
         self.root.title("D-Day")
         self.root.overrideredirect(True)          # 테두리 없는 창
-        self.root.attributes("-alpha", 0.92)       # 약간 반투명
+        self.root.attributes("-alpha", self.alpha)
         self.root.attributes("-topmost", self.state.get("topmost", True))
         self.root.configure(bg=BG_COLOR)
 
@@ -89,13 +100,17 @@ class DDayWidget:
         except Exception:
             pass
 
+        # 크기 조절이 가능한 폰트 객체 (슬라이더가 size 만 바꿔주면 됨)
+        self.f_name = tkfont.Font(family=KOR_FONT, size=BASE_NAME_SIZE)
+        self.f_dday = tkfont.Font(family=KOR_FONT, size=BASE_DDAY_SIZE, weight="bold")
+        self.f_sub = tkfont.Font(family=KOR_FONT, size=BASE_SUB_SIZE)
+
         # 위치 복원
         x = self.state.get("x")
         y = self.state.get("y")
         if x is not None and y is not None:
             self.root.geometry(f"+{int(x)}+{int(y)}")
         else:
-            # 처음엔 화면 오른쪽 위에 배치
             self.root.update_idletasks()
             sw = self.root.winfo_screenwidth()
             self.root.geometry(f"+{sw - 280}+{40}")
@@ -106,6 +121,7 @@ class DDayWidget:
         self._bind_drag(self.root)
         self.locked = self.state.get("locked", False)
 
+        self.apply_scale()   # 저장된 크기 배율 반영
         self.update_clock()
         self.root.mainloop()
 
@@ -117,8 +133,8 @@ class DDayWidget:
         if not self.entries:
             lbl = tk.Label(
                 pad,
-                text="config.txt 에 날짜를 입력하세요\n(오른쪽 클릭 → 설정 열기)",
-                font=(KOR_FONT, 11), fg=NAME_COLOR, bg=BG_COLOR, justify="center",
+                text="config.txt 에 날짜를 입력하세요\n(오른쪽 클릭 → 날짜 설정)",
+                font=self.f_name, fg=NAME_COLOR, bg=BG_COLOR, justify="center",
             )
             lbl.pack()
             self._bind_drag(lbl)
@@ -132,15 +148,15 @@ class DDayWidget:
             block = tk.Frame(pad, bg=BG_COLOR)
             block.pack(fill="x")
 
-            name_lbl = tk.Label(block, text=name, font=(KOR_FONT, 11),
+            name_lbl = tk.Label(block, text=name, font=self.f_name,
                                  fg=NAME_COLOR, bg=BG_COLOR, anchor="w")
             name_lbl.pack(fill="x")
 
-            dday_lbl = tk.Label(block, text="", font=(KOR_FONT, 30, "bold"),
+            dday_lbl = tk.Label(block, text="", font=self.f_dday,
                                 fg=DDAY_COLOR, bg=BG_COLOR, anchor="w")
             dday_lbl.pack(fill="x")
 
-            sub_lbl = tk.Label(block, text="", font=(KOR_FONT, 9),
+            sub_lbl = tk.Label(block, text="", font=self.f_sub,
                                fg=SUB_COLOR, bg=BG_COLOR, anchor="w", justify="left")
             sub_lbl.pack(fill="x")
 
@@ -152,7 +168,8 @@ class DDayWidget:
     # ── 오른쪽 클릭 메뉴 ───────────────────────────────────
     def _make_menu(self):
         self.menu = tk.Menu(self.root, tearoff=0)
-        self.menu.add_command(label="설정 열기 (config.txt)", command=self.open_config)
+        self.menu.add_command(label="모양 설정 (투명도·크기)...", command=self.open_appearance)
+        self.menu.add_command(label="날짜 설정 (config.txt)", command=self.open_config)
         self.menu.add_command(label="새로고침", command=self.reload)
         self.menu.add_separator()
         self.topmost_var = tk.BooleanVar(value=self.state.get("topmost", True))
@@ -170,6 +187,74 @@ class DDayWidget:
             self.menu.tk_popup(event.x_root, event.y_root)
         finally:
             self.menu.grab_release()
+
+    # ── 모양 설정 창 (투명도/크기 슬라이더) ────────────────
+    def open_appearance(self):
+        # 이미 열려 있으면 앞으로 가져오기
+        if self.settings_win is not None and self.settings_win.winfo_exists():
+            self.settings_win.deiconify()
+            self.settings_win.lift()
+            return
+
+        win = tk.Toplevel(self.root)
+        self.settings_win = win
+        win.title("위젯 모양 설정")
+        win.configure(bg=BG_COLOR)
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+
+        wrap = tk.Frame(win, bg=BG_COLOR)
+        wrap.pack(padx=18, pady=14)
+
+        common = dict(bg=BG_COLOR, fg="#e6e8f0", highlightthickness=0,
+                      troughcolor="#2e3040", activebackground=ACCENT_COLOR,
+                      orient="horizontal", length=220, font=(KOR_FONT, 9),
+                      sliderrelief="flat", bd=0)
+
+        # 투명도 (30% ~ 100%)
+        tk.Label(wrap, text="투명도", font=(KOR_FONT, 10, "bold"),
+                 fg=NAME_COLOR, bg=BG_COLOR, anchor="w").pack(fill="x")
+        self.alpha_scale = tk.Scale(wrap, from_=30, to=100, resolution=5,
+                                    command=self.on_alpha, label="진하게  ↔  투명하게(낮을수록 투명)",
+                                    **common)
+        self.alpha_scale.set(int(round(self.alpha * 100)))
+        self.alpha_scale.pack(fill="x", pady=(0, 10))
+
+        # 크기 (60% ~ 200%)
+        tk.Label(wrap, text="크기", font=(KOR_FONT, 10, "bold"),
+                 fg=NAME_COLOR, bg=BG_COLOR, anchor="w").pack(fill="x")
+        self.size_scale = tk.Scale(wrap, from_=60, to=200, resolution=10,
+                                   command=self.on_scale, label="작게  ↔  크게 (%)",
+                                   **common)
+        self.size_scale.set(int(round(self.scale * 100)))
+        self.size_scale.pack(fill="x", pady=(0, 6))
+
+        tk.Button(wrap, text="닫기", command=win.destroy,
+                  bg="#2e3040", fg="#e6e8f0", activebackground="#3a3d52",
+                  activeforeground="#ffffff", relief="flat", font=(KOR_FONT, 9),
+                  padx=10, pady=2).pack(pady=(8, 0))
+
+        # 설정 창은 위젯 근처에 띄우기
+        win.update_idletasks()
+        win.geometry(f"+{self.root.winfo_x()}+{self.root.winfo_y() + self.root.winfo_height() + 8}")
+
+    def on_alpha(self, val):
+        self.alpha = int(val) / 100.0
+        self.root.attributes("-alpha", self.alpha)
+        self.state["alpha"] = self.alpha
+        save_state(self.state)
+
+    def on_scale(self, val):
+        self.scale = int(val) / 100.0
+        self.apply_scale()
+        self.state["scale"] = self.scale
+        save_state(self.state)
+
+    def apply_scale(self):
+        """현재 배율을 각 폰트 크기에 반영한다."""
+        self.f_name.configure(size=max(1, int(round(BASE_NAME_SIZE * self.scale))))
+        self.f_dday.configure(size=max(1, int(round(BASE_DDAY_SIZE * self.scale))))
+        self.f_sub.configure(size=max(1, int(round(BASE_SUB_SIZE * self.scale))))
 
     # ── 드래그 이동 ────────────────────────────────────────
     def _bind_drag(self, widget):
